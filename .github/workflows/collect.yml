@@ -3,10 +3,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force_full:
+        description: "일일 기준정보 강제 재수집 (API 호출량 주의)"
+        type: boolean
+        default: false
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '2-59/5 * * * *'
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 concurrency:
@@ -15,26 +20,60 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Test collector
-        run: python3 -m unittest -v test_collect.py
+        run: python3 -m unittest -v test_collect.py test_monitor.py
+      - name: Restore persistent state
+        id: state
+        run: |
+          set +e
+          git ls-remote --exit-code --heads origin refs/heads/ev-state >/dev/null
+          result=$?
+          set -e
+          if [ "$result" = "0" ]; then
+            git fetch --depth=1 origin refs/heads/ev-state
+            git worktree add --detach .ev-state FETCH_HEAD
+          elif [ "$result" = "2" ]; then
+            git worktree add --detach .ev-state HEAD
+            git -C .ev-state switch --orphan ev-state
+          else
+            echo "State branch lookup failed"
+            exit 1
+          fi
       - name: Collect and verify actual snapshot
+        id: collect
         env:
           EV_API_KEY: ${{ secrets.EV_API_KEY }}
+          FORCE_FULL: ${{ inputs.force_full || false }}
+        run: python3 monitor.py
+      - name: Persist state and request ledger
+        if: always() && steps.state.outcome == 'success'
+        run: |
+          git -C .ev-state config user.name 'github-actions[bot]'
+          git -C .ev-state config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for file in data.json budget.json; do
+            if [ -f ".ev-state/$file" ]; then git -C .ev-state add "$file"; fi
+          done
+          if ! git -C .ev-state diff --cached --quiet; then
+            git -C .ev-state commit -m "Update EV monitor state"
+            git -C .ev-state push origin HEAD:refs/heads/ev-state
+          fi
+      - name: Package verified snapshot
         run: |
           mkdir -p public
           cp index.html public/
-          python3 collect.py
+          cp .ev-state/data.json public/
           python3 - <<'PYVERIFY'
           import json
           from pathlib import Path
-          data = json.loads(Path("data.json").read_text(encoding="utf-8"))
-          assert data["version"] == "1.1" and len(data["items"]) > 0
-          assert sum(data["statusCounts"].values()) == len(data["items"])
-          print("Verified snapshot file: " + str(len(data["items"])) + " charger records")
+          data=json.loads(Path("public/data.json").read_text(encoding="utf-8"))
+          assert data["version"]=="1.2" and data["items"]
+          assert sum(data["statusCounts"].values())==len(data["items"])
+          assert data["lastPollCompletedAt"] and "delta" in data
+          print("Verified v1.2 publication:",len(data["items"]),"chargers;",data["delta"]["matched"],"matching status events")
           PYVERIFY
-          cp data.json public/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

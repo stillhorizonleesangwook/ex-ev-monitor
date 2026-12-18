@@ -65,7 +65,8 @@ jobs:
       - name: Package verified snapshot
         run: |
           mkdir -p public
-          cp index.html public/
+          cp index.html manifest.webmanifest public/
+          cp -R icons public/
           cp .ev-state/data.json public/
           python3 - <<'PYVERIFY'
           import json

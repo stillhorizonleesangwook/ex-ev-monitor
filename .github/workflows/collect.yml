@@ -19,17 +19,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test collector
         run: python3 -m unittest -v test_collect.py
-      - name: Collect snapshot (if configured)
+      - name: Collect and verify actual snapshot
         env:
           EV_API_KEY: ${{ secrets.EV_API_KEY }}
         run: |
           mkdir -p public
           cp index.html public/
-          if python3 collect.py; then
-            cp data.json public/
-          else
-            echo "::warning::No verified API snapshot. Deploying dashboard in disconnected mode."
-          fi
+          python3 collect.py
+          python3 - <<'PYVERIFY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("data.json").read_text(encoding="utf-8"))
+          assert data["version"] == "1.1" and len(data["items"]) > 0
+          assert sum(data["statusCounts"].values()) == len(data["items"])
+          print("Verified snapshot file: " + str(len(data["items"])) + " charger records")
+          PYVERIFY
+          cp data.json public/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

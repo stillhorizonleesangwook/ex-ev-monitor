@@ -1,0 +1,46 @@
+name: EX-EV Monitor · Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: ex-ev-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test collector
+        run: python3 -m unittest -v test_collect.py
+      - name: Collect snapshot (if configured)
+        env:
+          EV_API_KEY: ${{ secrets.EV_API_KEY }}
+        run: |
+          mkdir -p public
+          cp index.html public/
+          if python3 collect.py; then
+            cp data.json public/
+          else
+            echo "::warning::No verified API snapshot. Deploying dashboard in disconnected mode."
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

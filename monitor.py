@@ -8,6 +8,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import urllib.error
+import socket
 from collections import Counter
 from collect import decode, normalize, DataError, SIZE, VALID
 
@@ -60,22 +62,24 @@ class Budget:
 def charger_key(x):
     return tuple(str(x.get(k) or "") for k in ("busiId","statId","chgerId"))
 
-def fetch_pages(key,op,budget,request=urllib.request.urlopen,period=None):
-    records=[]; page=1; size=SIZE; prior_total=None; volatile=False
+def fetch_pages(key,op,budget,request=urllib.request.urlopen,period=None,zcode=None,initial_size=SIZE):
+    records=[]; page=1; size=initial_size; prior_total=None; volatile=False
     started=now()
     max_pages=120 if op=="getChargerInfo" else 30
     while True:
         budget.use()
         p=dict(serviceKey=key,pageNo=page,numOfRows=size,dataType="JSON")
         if period is not None: p["period"]=period
-        with request(API+op+"?"+urllib.parse.urlencode(p),timeout=90) as res:
+        if zcode is not None: p["zcode"]=zcode
+        with request(API+op+"?"+urllib.parse.urlencode(p),timeout=90 if op=="getChargerInfo" else 35) as res:
             total,rows,reported_size,reported_page,diag=decode(res.read())
         if reported_page is not None and reported_page!=page:
             raise DataError("page number mismatch")
         if page==1:
             if reported_size and reported_size<=size: size=reported_size
             if 0<len(rows)<size and total>len(rows): size=len(rows)
-            print(f"{op}: {diag}; total={total}; page_size={size}",flush=True)
+            print(f"{op}: {diag}; total={total}; page_size={size}; region={zcode or 'national'}",flush=True)
+            if total>max_pages*size: raise DataError("response exceeds per-run page guard")
         if prior_total is not None and prior_total!=total: volatile=True
         prior_total=total
         if len(rows)>size: raise DataError("page larger than requested")
@@ -142,7 +146,7 @@ def build_baseline(rows,meta):
             "lastPollStartedAt":None,"lastPollCompletedAt":None,"items":candidates,
             "coverageGap":bool(meta["volatileTotal"]),"coverageNote":"전체 스냅샷 페이지별 조회시각 상이"}
 
-def merge_status(data,rows,meta):
+def merge_status(data,rows,meta,region=None):
     matched=0; changed=0; ignoredOlder=0; unmatched=0; invalid=0
     bykey={charger_key(x):x for x in data["items"]}
     last=parse_iso(data.get("lastPollStartedAt")) or parse_iso(data.get("baselineAt"))
@@ -173,13 +177,14 @@ def merge_status(data,rows,meta):
         old["stat"]=str(row["stat"])
         old["statUpdDt"]=str(row["statUpdDt"])
         old["statusOrigin"]="delta"
-    data["coverageGap"]=bool(data.get("coverageGap") or gap or meta["volatileTotal"] or invalid)
+    data["coverageGap"]=bool(data.get("coverageGap") or gap or meta["volatileTotal"] or invalid or region)
     data["coverageNote"]=("10분 조회 공백·페이지 변동·잘못된 이벤트 가능; 미갱신 상태는 참고값"
                           if data["coverageGap"] else "최근 10분 변경정보 연속 수집; 공급자 지연 가능")
     data["lastPollStartedAt"]=meta["startedAt"]
     data["lastPollCompletedAt"]=meta["completedAt"]
+    if not region: data["lastNationalPollCompletedAt"]=meta["completedAt"]
     data["collectedAt"]=meta["completedAt"]
-    data["delta"]={**meta,"matched":matched,"changed":changed,"ignoredOlder":ignoredOlder,
+    data["delta"]={**meta,"region":region or "national","matched":matched,"changed":changed,"ignoredOlder":ignoredOlder,
                    "unmatched":unmatched,"invalid":invalid,"windowMinutes":WINDOW}
 
 def apply_mapping(items,path):
@@ -210,10 +215,61 @@ def summary(data,budget,mode,started):
     data["durationSeconds"]=round(time.monotonic()-started,1)
     data["requestBudget"]={"date":budget.data["date"],"used":budget.data["used"],"limit":CAP}
     data["verifiedMappingCount"]=apply_mapping(data["items"],Path("config/rest_area_map.csv"))
-    log={k:data.get(k) for k in ("version","baselineAt","lastPollCompletedAt","collectionMode","sourceRecordCount","stationCount","statusCounts","verifiedMappingCount","durationSeconds","coverageGap","delta","requestBudget")}
+    log={k:data.get(k) for k in ("version","baselineAt","lastPollCompletedAt","collectionMode","sourceRecordCount","stationCount","statusCounts","verifiedMappingCount","durationSeconds","coverageGap","delta","requestBudget","lastDeltaStatus","lastDeltaError","lastRegionalAttempt","lastNationalPollCompletedAt")}
     log["chargerCount"]=len(data["items"])
     print("VERIFIED_MONITOR "+json.dumps(log,ensure_ascii=False),flush=True)
     return data
+
+def safe_error(exc):
+    if isinstance(exc,urllib.error.HTTPError): return f"HTTP {exc.code}"
+    if isinstance(exc,urllib.error.URLError):
+        reason=exc.reason
+        if isinstance(reason,(TimeoutError,socket.timeout)): return "API timeout"
+        return "URLError / "+type(reason).__name__
+    if isinstance(exc,TimeoutError): return "API timeout"
+    if isinstance(exc,DataError): return str(exc)
+    return type(exc).__name__
+
+def status_update(data,key,budget):
+    attempt=now()
+    last=parse_iso(data.get("lastNationalAttemptAt"))
+    previous_failed=data.get("lastNationalAttemptOK") is False
+    # Retry national periodically; narrowed regional queries are explicitly partial.
+    if not previous_failed or last is None or (attempt-last).total_seconds()>=1800:
+        data["lastNationalAttemptAt"]=iso(attempt)
+        try:
+            rows,meta=fetch_pages(key,"getChargerStatus",budget,period=WINDOW,initial_size=2000)
+            merge_status(data,rows,meta)
+            data["lastNationalAttemptOK"]=True
+            data["lastDeltaStatus"]="national"
+            data["lastDeltaError"]=""
+            return "national-delta"
+        except Exception as exc:
+            data["lastNationalAttemptOK"]=False
+            data["lastDeltaError"]=safe_error(exc)
+            print("National status request failed: "+data["lastDeltaError"],flush=True)
+    regions=sorted({str(x.get("zcode","")) for x in data["items"] if len(str(x.get("zcode","")))==2 and str(x.get("zcode","")).isdigit()})
+    if not regions:
+        data["lastDeltaStatus"]="failed"
+        data["coverageGap"]=True
+        return "cached"
+    # One region per fallback run to protect daily API quota. Not all-region coverage.
+    i=int(data.get("regionCursor",0))%len(regions)
+    region=regions[i]
+    data["regionCursor"]=(i+1)%len(regions)
+    data["lastRegionalAttempt"]=region
+    try:
+        rows,meta=fetch_pages(key,"getChargerStatus",budget,period=WINDOW,zcode=region,initial_size=1000)
+        merge_status(data,rows,meta,region=region)
+        data["lastDeltaStatus"]="regional"
+        return "regional-delta"
+    except Exception as exc:
+        data["lastDeltaStatus"]="failed"
+        data["lastDeltaError"]="National/region status: "+safe_error(exc)
+        data["coverageGap"]=True
+        data["coverageNote"]="상태정보 호출 실패; 마지막 정상 상태 유지"
+        print("Regional status request failed: "+safe_error(exc),flush=True)
+        return "cached"
 
 def run():
     key=os.environ.get("EV_API_KEY","").strip()
@@ -223,14 +279,24 @@ def run():
     budget=Budget(state/"budget.json")
     started=time.monotonic()
     data=load_seed(path)
-    mode="delta"
+    full=False
     if baseline_due(data) or os.environ.get("FORCE_FULL")=="true":
-        rows,meta=fetch_pages(key,"getChargerInfo",budget)
-        data=build_baseline(rows,meta)
-        mode="full+delta"
-    rows,meta=fetch_pages(key,"getChargerStatus",budget,period=WINDOW)
-    merge_status(data,rows,meta)
-    summary(data,budget,mode,started)
+        try:
+            rows,meta=fetch_pages(key,"getChargerInfo",budget)
+            data=build_baseline(rows,meta)
+            full=True
+        except Exception as exc:
+            if data is None: raise
+            print("Inventory refresh failed; keeping verified snapshot: "+safe_error(exc),flush=True)
+            data["coverageGap"]=True
+    # Persist source snapshot even if status service fails; metadata records explicit degradation.
+    data["lastAttemptAt"]=iso()
+    mode=status_update(data,key,budget)
+    if mode=="cached":
+        print("::warning::Status API unavailable; publishing last verified snapshot with stale warning.")
+    elif mode=="regional-delta":
+        print("::warning::Only a regional status update succeeded; no nationwide freshness claim.")
+    summary(data,budget,("full+" if full else "")+mode,started)
     if sum(data["statusCounts"].values())!=len(data["items"]): raise DataError("status counts mismatch")
     write_json(path,data)
 

@@ -2,10 +2,11 @@ import datetime as dt
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from io import BytesIO
 from pathlib import Path
 from monitor import (Budget, CAP, DataError, fetch_pages, build_baseline, merge_status,
-                     migrate, apply_mapping, baseline_due, iso)
+                     migrate, apply_mapping, baseline_due, iso, status_update)
 T="2026-12-18T04:20:00+00:00"
 T2="2026-12-18T04:25:00+00:00"
 ROW={"busiId":"ME","statId":"0001","chgerId":"01","statNm":"테스트 휴게소","stat":"2","statUpdDt":"20261218132000"}
@@ -72,4 +73,18 @@ class Tests(unittest.TestCase):
             rows=[ROW.copy(),dict(ROW,chgerId="02")]
             self.assertEqual(apply_mapping(rows,p),1)
             self.assertFalse(rows[1]["mappingVerified"])
+    def test_regional_fallback(self):
+        data=build_baseline([dict(ROW,zcode="47")],META)
+        with patch("monitor.fetch_pages",side_effect=[DataError("API timeout"),([dict(ROW,stat="3",statUpdDt="20261218132400")],POLL)]) as call:
+            self.assertEqual(status_update(data,"dummy",None),"regional-delta")
+            self.assertEqual(call.call_args.kwargs["zcode"],"47")
+        self.assertEqual(data["lastDeltaStatus"],"regional")
+        self.assertTrue(data["coverageGap"])
+    def test_failure_preserves_inventory(self):
+        data=build_baseline([dict(ROW,zcode="47")],META)
+        with patch("monitor.fetch_pages",side_effect=TimeoutError("never log raw message")):
+            self.assertEqual(status_update(data,"dummy",None),"cached")
+        self.assertEqual(data["items"][0]["stat"],"2")
+        self.assertEqual(data["lastDeltaStatus"],"failed")
+        self.assertTrue(data["coverageGap"])
 if __name__=="__main__": unittest.main()

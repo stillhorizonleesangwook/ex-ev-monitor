@@ -71,8 +71,8 @@ jobs:
           data=json.loads(Path("public/data.json").read_text(encoding="utf-8"))
           assert data["version"]=="1.2" and data["items"]
           assert sum(data["statusCounts"].values())==len(data["items"])
-          assert data["lastPollCompletedAt"] and "delta" in data
-          print("Verified v1.2 publication:",len(data["items"]),"chargers;",data["delta"]["matched"],"matching status events")
+          assert data["baselineAt"] and data["lastDeltaStatus"] in ("national","regional","failed")
+          print("Verified v1.2 publication:",len(data["items"]),"chargers;",(data.get("delta") or {}).get("matched",0),"matching status events; mode:",data["lastDeltaStatus"])
           PYVERIFY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

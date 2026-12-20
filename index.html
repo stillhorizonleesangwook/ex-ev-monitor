@@ -36,7 +36,7 @@
 <section id="tools"><h2>데이터 관리</h2><p><a href="https://www.data.go.kr/data/15076352/openapi.do">한국환경공단 충전소 API</a> · <a href="https://www.data.go.kr/data/15164202/fileData.do">도로공사 설치 현황 기준자료</a></p><p><a href="https://github.com/stillhorizonleesangwook/ex-ev-monitor/actions">자동 수집 실행 기록</a></p><p><a href="https://ev.or.kr">무공해차 통합누리집</a> (이용 전 최신 상태 확인)</p><div class="actions" style="margin-top:12px"><button id="mappingCsv">기준정보 매핑용 CSV</button><button id="demo">시범 데이터</button><label>JSON 가져오기 <input type="file" id="file" accept=".json"></label></div><p class="muted" style="font-size:12px">도로공사 관리대상 ID 검증 전까지 기준정보는 하루 1회, 변경정보는 매일 09:00~18:00(KST) 10분 간격 실행 목표(18:00 포함). 야간에는 마지막 정상 데이터를 표시합니다. GitHub Actions 예약 실행 지연 및 API 상태에 따라 정보가 오래될 수 있습니다.</p></section>
 </div>
 <footer>출처: 한국환경공단 API 15076352 · 한국도로공사 관리대상은 충전기 ID 기준 검증 매핑 후 별도 집계 · 교통·안전 의사결정 시 현장 확인 필요</footer>
-</main>
+<style>@media print{.energy-links{display:none!important}}</style><div class="energy-links" role="navigation" aria-label="다른 에너지 상황판" style="margin:20px auto 0;text-align:center;background:#eff5f9;border-radius:12px;font-size:14px"><a style="display:inline-block;padding:12px 16px;color:#124e76;font-weight:600" href="https://stillhorizonleesangwook.github.io/ex-oil-monitor/">EX-OIL ↗</a><a style="display:inline-block;padding:12px 16px;color:#124e76;font-weight:600" href="https://stillhorizonleesangwook.github.io/ex-h2-monitor/">EX-H₂ ↗</a></div></main>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), S={"2":["충전 가능","#16835c"],"3":["충전 중","#2874c9"],"1":["통신 이상","#b65d17"],"4":["운영 중지","#bb3745"],"5":["점검 중","#c99726"],"9":["미확인","#64748b"]}, order=["2","3","5","1","4","9"];
